@@ -1,6 +1,6 @@
 import { Button, SegmentedControl, Surface, TextArea } from "../../shared/ui/ios/controls";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { api, APP_VERSION, hostOf, isMobile, logLine, platform, type CacheStatsReport, type UpdateInfo } from "../../shared/api/api";
+import { api, APP_VERSION, hostOf, isMobile, logLine, platform, type CacheStatsReport } from "../../shared/api/api";
 import { useStore } from "../../shared/model/store";
 import { Modal, Toggle } from "../../shared/ui/ui";
 import LinePicker from "./LinePicker";
@@ -9,32 +9,45 @@ import SourceManager from "./SourceManager";
 import TvQrSyncModal from "./TvQrSyncModal";
 import ContentPreferencesSettings from "./ContentPreferencesSettings";
 import SettingsSection from "./SettingsSection";
+import SettingsDisclosure from "./SettingsDisclosure";
+import AppUpdateSettings from "./AppUpdateSettings";
+import { useAppUpdate } from "../../shared/model/appUpdater";
 import { UsageAgreementText } from "../../shared/ui/UsageAgreement";
 import { USAGE_AGREEMENT_VERSION } from "../../shared/storage/usageAgreement";
 import { autoLineEnabled, setAutoLine } from "../../shared/network/autoLine";
-import { copyPlaybackLog, initPlaybackLog, setPlaybackLog, tracePlayback, usePlaybackLog } from "../../shared/diagnostics/playbackDiagnostics";
+import { copyPlaybackLog, formatLogSize, initPlaybackLog, setPlaybackLog, sharePlaybackLog, tracePlayback, usePlaybackLog } from "../../shared/diagnostics/playbackDiagnostics";
 import { formatNetDiag, shortVerdict } from "../../shared/diagnostics/netDiagReport";
 import { copyText } from "../../shared/lib/clipboard";
 import { HAPTIC_LEVELS, setHapticLevel, triggerHaptic, useHapticLevel, type HapticLevel } from "../../shared/lib/haptics";
-import { Loader } from "../../shared/ui/ios/effects";
 import { isAmbientGlowSupported } from "../playback/AmbientGlow";
 import { isBalanceVolumeSupported } from "../playback/balanceVolume";
 import { PictureEnhanceSetting } from "../playback/PictureEnhanceSetting";
+import SkipIntroOutroSetting from "./SkipIntroOutroSetting";
+import IdleControlsSetting from "./IdleControlsSetting";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
-import { IBack, IBoltF, IBroom, IChevR, ICompress, IFileText, IFilm, IFilter, IGlobe, IHeart, IHome, IInfo, ILink, ILockF, IMoon, IRefresh, IScan, ISpark, ISun, IVol, IVolMute, Logo } from "../../shared/ui/icons";
+import { IBack, IBoltF, IBroom, IChevR, ICompress, IClose, IFileText, IFilm, IFilter, IGlobe, IHeart, IInfo, ILink, ILockF, IMoon, IRefresh, IScan, IShare, ISpark, ISun, IVol, IVolMute, Logo } from "../../shared/ui/icons";
 import { LOCALE_OPTIONS, N_, setLocale, tr, useLocale, type Locale } from "../../shared/i18n";
+import { setSystemFont, useSystemFont } from "../../shared/ui/systemFont";
 
-const SETTING_GROUPS = [N_("外观"), N_("播放"), N_("内容偏好"), N_("本地数据"), N_("网络"), N_("播放诊断"), N_("其他")] as const;
-type SettingGroup = typeof SETTING_GROUPS[number];
+const SETTING_GROUP_TITLES = {
+  general: N_("通用"),
+  playback: N_("播放"),
+  content: N_("内容偏好"),
+  sources: N_("视频源与连接"),
+  storage: N_("存储与缓存"),
+  diagnostics: N_("诊断与日志"),
+  about: N_("更新与关于"),
+} as const;
+type SettingGroup = keyof typeof SETTING_GROUP_TITLES;
 const CACHE_LIMIT_TIERS = [128, 256, 512, 1024, 0] as const;
 
-/* 独立设置页：线路 / 外观 / 播放 / 本地数据 / 清理缓存 / 网络诊断 / 关于
-   入口：Windows 侧栏「设置」、Android「我的」右上角齿轮 */
+/* 独立设置页：由桌面侧栏或移动端「我的」进入。 */
 export default function Settings({ onBack, initialSection }: { onBack: () => void; wide: boolean; initialSection?: "内容偏好" }) {
   const locale = useLocale();
   const hapticLevel = useHapticLevel();
+  const systemFont = useSystemFont();
   const [localeBusy, setLocaleBusy] = useState(false);
-  const { theme, themePreference, setTheme, favs, history, muteOnStartup, setMuteOnStartup, preferHevc, setPreferHevc, balanceVolume, setBalanceVolume, fsIdleSecs, setFsIdleSecs, startupTab, setStartupTab, ambientGlow, setAmbientGlow, strictSecurity, strictSecurityReady, securityPending, cliRelaxed, setStrictSecurity, toast, capabilities, activeSource, stack } = useStore();
+  const { theme, themePreference, setTheme, favs, history, muteOnStartup, setMuteOnStartup, preferHevc, setPreferHevc, balanceVolume, setBalanceVolume, startupTab, setStartupTab, ambientGlow, setAmbientGlow, skipIntroSecs, skipOutroSecs, oledGuard, setOledGuard, strictSecurity, strictSecurityReady, securityPending, setStrictSecurity, toast, capabilities, activeSource, stack } = useStore();
   const { preferences: contentPrefs } = useContentPreferences();
   const [scrolled, setScrolled] = useState(false);
   const canCategory = capabilities.catalog.categories || capabilities.catalog.tags || capabilities.catalog.rankings || capabilities.catalog.authors || capabilities.posts || Boolean(activeSource?.catalog?.channels?.some((c) => (c.kind === "post" ? capabilities.posts : capabilities.catalog.categories)));
@@ -61,30 +74,30 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
   const [cacheSavingLimit, setCacheSavingLimit] = useState(false);
   const [lineError, setLineError] = useState("");
   const [clearing, setClearing] = useState(false);
-  const [checking, setChecking] = useState(false);
-  const [update, setUpdate] = useState<UpdateInfo | null>(null);
-  /** 应用内更新进行到哪一步（空串=没在更新） */
-  const [updating, setUpdating] = useState("");
+  const appUpdate = useAppUpdate();
   const playbackLog = usePlaybackLog();
   const [copyingLog, setCopyingLog] = useState(false);
+  const [sharingLog, setSharingLog] = useState(false);
   const [diagnosing, setDiagnosing] = useState(false);
   const [diagReport, setDiagReport] = useState<string | null>(null);
   const [copyingReport, setCopyingReport] = useState(false);
-  const [openGroups, setOpenGroups] = useState<Set<SettingGroup>>(() => new Set(initialSection ? [initialSection] : []));
+  const initialGroup: SettingGroup | undefined = initialSection === "内容偏好" ? "content" : undefined;
+  const [openGroups, setOpenGroups] = useState(() => new Set<SettingGroup>(initialGroup ? [initialGroup] : []));
   const contentRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!initialSection) return;
+    if (!initialGroup) return;
     const frame = requestAnimationFrame(() => {
-      const target = contentRef.current?.querySelector<HTMLElement>(`#settings-${initialSection}`);
+      const target = contentRef.current?.querySelector<HTMLElement>(`#settings-${initialGroup}`);
       target?.scrollIntoView({ block: "start", behavior: "instant" });
       target?.querySelector<HTMLElement>(".ios-settings-trigger")?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
-  }, [initialSection]);
-  const section = (title: SettingGroup, icon: ReactNode, summary: string | undefined, children: ReactNode) => <SettingsSection title={title}
-    icon={icon} summary={summary} open={openGroups.has(title)} onToggle={() => setOpenGroups(previous => {
+  }, [initialGroup]);
+  const section = (group: SettingGroup, icon: ReactNode, summary: string | undefined, children: ReactNode) => <SettingsSection
+    key={group} group={group} title={SETTING_GROUP_TITLES[group]} icon={icon} summary={summary}
+    open={openGroups.has(group)} onToggle={() => setOpenGroups(previous => {
       const next = new Set(previous);
-      if (next.has(title)) next.delete(title); else next.add(title);
+      if (next.has(group)) next.delete(group); else next.add(group);
       return next;
     })}>{children}</SettingsSection>;
 
@@ -130,42 +143,14 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
     };
   }, [capabilities.lines]);
 
-  const checkUpdate = async () => {
-    if (checking) return;
-    setChecking(true);
-    try {
-      const info = await api.checkUpdate();
-      if (info.has_update) setUpdate(info);
-      else toast(tr("已是最新版本 v{0}", info.current), "ok");
-    } catch (e) {
-      toast((e as Error).message || tr("检查更新失败"), "info");
-    } finally {
-      setChecking(false);
-    }
-  };
-  /** 更新：用系统浏览器打开下载页，由系统/浏览器完成下载与安装。
-   *
-   * 不再自己下载 APK 并调安装器 —— 那条路在安卓上要额外过 FileProvider
-   * 与「安装未知应用」授权，失败点多，体验并不比浏览器好。
-   */
-  const doUpdate = async () => {
-    if (!update) return;
-    setUpdating(tr("打开中…"));
-    try {
-      await api.openUrl(update.url);
-    } catch (e) {
-      await copyText(update.url)
-        .then(() => toast(tr("下载地址已复制，可在浏览器粘贴打开"), "ok"))
-        .catch(() => toast((e as Error).message || tr("打开失败"), "info"));
-    } finally {
-      setUpdating("");
-    }
-  };
-
   const showBack = isMobile || stack.length > 1;
   const themeSummary = themePreference === "system" ? tr("跟随") : theme === "dark" ? tr("深色") : tr("浅色");
   const localeSummary = LOCALE_OPTIONS.find((o) => o.id === locale)?.label ?? locale;
-  const startupSummary = startupTabs.find(([v]) => v === startupTab)?.[1] ?? tr("首页");
+  const playbackSummary = [
+    preferHevc && tr("优先高清"),
+    skipIntroSecs > 0 && tr("片头 {0}秒", skipIntroSecs),
+    skipOutroSecs > 0 && tr("片尾 {0}秒", skipOutroSecs),
+  ].filter(Boolean).join(" · ");
   const contentSummary = contentPrefs.paused
     ? tr("屏蔽已暂停")
     : contentPrefs.blockedTags.length > 0
@@ -174,7 +159,7 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
   const dataSummary = cacheInfo
     ? `${formatCacheBytes(cacheInfo.usedBytes)} / ${formatCacheLimitLabel(cacheLimitMb)}`
     : tr("{0} 部收藏 · {1} 条观看记录", favs.length, history.length);
-  const netSummary = lineBase ? hostOf(lineBase) : (sourceHint || tr("未设置"));
+  const sourceSummary = sourceHint || (lineBase ? hostOf(lineBase) : tr("未设置"));
   const diagSummary = playbackLog.enabled ? tr("详细日志已开启") : tr("仅基础日志");
 
   return (
@@ -195,7 +180,7 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
       )}
       <div data-settings-scroll className="ios-page-body flex-1 min-h-0 scroll-y pt-3" onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}>
         <div ref={contentRef} className="ios-settings-column ios-settings-content">
-          {section(N_("外观"), <ISpark size={16} />, `${themeSummary} · ${localeSummary}`, <>
+          {section("general", <ISpark size={16} />, `${themeSummary} · ${localeSummary}${systemFont ? ` · ${tr("系统字体")}` : ""}`, <>
             <div className="ios-appearance-row items-center">
               <span className="ios-setting-icon">{themePreference === "system" ? <IRefresh size={16} /> : theme === "dark" ? <IMoon size={16} /> : <ISun size={16} />}</span>
               <div className="flex-1">
@@ -232,6 +217,16 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
                 ))}
               </SegmentedControl>
             </div>
+            <div className="ios-settings-row">
+              <span className="ios-setting-icon"><IFileText size={16} /></span>
+              <div className="flex-1 min-w-0">
+                <div className="text-[14px] text-on">{tr("使用系统字体")}</div>
+                <div className="text-[12px] text-mut">{tr("开启后使用系统默认界面字体")}</div>
+              </div>
+              <Toggle desktop on={systemFont} onChange={(on) => {
+                if (!setSystemFont(on)) toast(tr("字体已生效，保存失败，请重试"), "info");
+              }} label={tr("使用系统字体")} />
+            </div>
             {isMobile && <div className="ios-settings-row flex-wrap">
               <span className="ios-setting-icon"><IBoltF size={16} /></span>
               <div className="flex-1 min-w-0">
@@ -250,21 +245,17 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
                 ))}
               </SegmentedControl>
             </div>}
-          </>)}
-
-          {section(N_("播放"), <IFilm size={16} />, `${startupSummary}${preferHevc ? ` · ${tr("优先高清")}` : ""}`, <>
             <div className="ios-settings-row flex-wrap">
-              <span className="ios-setting-icon"><IHome size={16} /></span>
-              <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{tr("启动时打开的页面")}</div>
-                <div className="text-[12px] text-mut">{tr("下次启动生效；选非首页可避免开机自动播放、打乱观看历史")}</div>
-              </div>
+              <div className="w-full text-[14px] text-on">{tr("启动时打开的页面")}</div>
               <SegmentedControl className="w-full" aria-label={tr("启动时打开的页面")} activeIndex={Math.max(0, startupTabs.findIndex(([value]) => value === startupTab))}>
                 {startupTabs.map(([value, label]) => (
                   <Button key={value} type="button" aria-pressed={startupTab === value} onClick={() => setStartupTab(value)}>{label}</Button>
                 ))}
               </SegmentedControl>
             </div>
+          </>)}
+
+          {section("playback", <IFilm size={16} />, playbackSummary, <>
             <div className="ios-settings-row">
               <span className="ios-setting-icon"><IVolMute size={16} /></span>
               <div className="flex-1 min-w-0">
@@ -298,23 +289,87 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
               </div>
               <Toggle desktop on={balanceVolume} onChange={setBalanceVolume} label={tr("平衡音量")} />
             </div>}
-            {isMobile && <div className="ios-settings-row flex-wrap">
-              <span className="ios-setting-icon"><ICompress size={16} /></span>
+            <SkipIntroOutroSetting />
+            <div className="ios-settings-row">
+              <span className="ios-setting-icon"><IMoon size={16} /></span>
               <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{tr("全屏无操作自动隐藏控件")}</div>
-                <div className="text-[12px] text-mut">{tr("全屏播放时控件闲置后自动隐藏，单击画面可再显示")}</div>
+                <div className="text-[14px] text-on">{tr("OLED 防烧屏")}</div>
               </div>
-              <SegmentedControl className="w-full" aria-label={tr("全屏无操作自动隐藏控件")} activeIndex={[0, 3, 5, 10].indexOf(fsIdleSecs)}>
-                {([[0, tr("关")], [3, tr("3秒")], [5, tr("5秒")], [10, tr("10秒")]] as const).map(([secs, label]) => (
-                  <Button key={secs} type="button" aria-pressed={fsIdleSecs === secs} onClick={() => setFsIdleSecs(secs)}>{label}</Button>
-                ))}
-              </SegmentedControl>
-            </div>}
+              <Toggle desktop on={oledGuard} onChange={setOledGuard} label={tr("OLED 防烧屏")} />
+            </div>
+            <IdleControlsSetting />
           </>)}
 
-          {section(N_("内容偏好"), <IFilter size={16} />, contentSummary, <ContentPreferencesSettings />)}
+          {section("content", <IFilter size={16} />, contentSummary, <ContentPreferencesSettings />)}
 
-          {section(N_("本地数据"), <IBroom size={16} />, dataSummary, <>
+          {section("sources", <IGlobe size={16} />, sourceSummary, <>
+            <Button onClick={() => setSourceOpen(true)} className="ios-settings-row text-left pressable">
+              <span className="ios-setting-icon"><ILink size={16} /></span>
+              <div className="flex-1 min-w-0">
+                <div className="text-[14px] text-on">{tr("视频源")}</div>
+                <div className="text-[12px] text-mut truncate">{sourceHint || tr("未设置")}</div>
+              </div>
+              <IChevR size={15} className="text-mut" />
+            </Button>
+            {isMobile && (
+              <Button onClick={() => setQrOpen(true)} className="ios-settings-row text-left pressable">
+                <span className="ios-setting-icon"><IScan size={16} /></span>
+                <div className="flex-1 min-w-0">
+                  <div className="text-[14px] text-on">{tr("连接 TV")}</div>
+                  {pairedCount > 0 && <div className="text-[12px] text-mut">{tr("已配对 {0} 台", pairedCount)}</div>}
+                </div>
+                <IChevR size={15} className="text-mut" />
+              </Button>
+            )}
+            {capabilities.lines && (
+              <Button onClick={() => setLineOpen(true)} className="ios-settings-row text-left pressable">
+                <span className="ios-setting-icon"><IBoltF size={16} /></span>
+                <div className="flex-1 min-w-0">
+                  <div className="text-[14px] text-on">{tr("播放线路")}</div>
+                  <div className="text-[12px] text-mut truncate">{lineError || (lineBase ? hostOf(lineBase) : lineLoaded ? tr("未设置") : tr("读取中…"))}</div>
+                </div>
+                <IChevR size={15} className="text-mut" />
+              </Button>
+            )}
+            {capabilities.lines && (
+              <div className="ios-settings-row">
+                <span className="ios-setting-icon"><IRefresh size={15} /></span>
+                <div className="flex-1 min-w-0">
+                  <div className="text-[14px] text-on">{tr("自动选择线路")}</div>
+                  <div className="text-[12px] text-mut">{tr("默认线路不可用时检测备选线路；关闭后保留手动选择")}</div>
+                </div>
+                <Toggle desktop label={tr("自动选择线路")} on={autoLineOn} onChange={(on) => {
+                  void setAutoLine(on).catch(() => toast(tr("自动选线暂停失败，请重试"), "info"));
+                  setAutoLineOn(on);
+                  toast(on ? tr("已开启自动选择线路") : tr("已关闭自动选线，可手动选择播放线路"), "info");
+                }} />
+              </div>
+            )}
+            <ProxySettings />
+            <div className="ios-settings-row">
+              <span className="ios-setting-icon"><ILockF size={15} /></span>
+              <div className="flex-1 min-w-0">
+                <div className="text-[14px] text-on">{tr("严格安全模式")}</div>
+                <div className="text-[12px] text-mut">
+                  {strictSecurityReady && !strictSecurity
+                    ? tr("当前为兼容模式，可重新开启保护")
+                    : tr("为外部内容和网络请求提供额外保护")}
+                </div>
+              </div>
+              <Toggle desktop
+                on={strictSecurity}
+                disabled={!strictSecurityReady || securityPending}
+                onChange={(on) => {
+                  void setStrictSecurity(on).then(() => {
+                    toast(on ? tr("已开启严格安全模式") : tr("已切换为兼容模式"), "info");
+                  }).catch(() => toast(tr("安全设置保存失败，已保持原模式"), "info"));
+                }}
+                label={tr("严格安全模式")}
+              />
+            </div>
+          </>)}
+
+          {section("storage", <IBroom size={16} />, dataSummary, <>
             <div className="ios-settings-row">
               <span className="ios-setting-icon"><IHeart size={16} /></span>
               <div className="flex-1">
@@ -368,71 +423,7 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
             </Button>
           </>)}
 
-          {section(N_("网络"), <IGlobe size={16} />, netSummary, <>
-            <ProxySettings />
-            {capabilities.lines && (
-              <Button onClick={() => setLineOpen(true)} className="ios-settings-row text-left pressable">
-                <span className="ios-setting-icon"><IBoltF size={16} /></span>
-                <div className="flex-1 min-w-0">
-                  <div className="text-[14px] text-on">{tr("播放源")}</div>
-                  <div className="text-[12px] text-mut truncate">{lineError || (lineBase ? hostOf(lineBase) : lineLoaded ? tr("未设置") : tr("读取中…"))}</div>
-                </div>
-                <IChevR size={15} className="text-mut" />
-              </Button>
-            )}
-            <Button onClick={() => setSourceOpen(true)} className="ios-settings-row text-left pressable">
-              <span className="ios-setting-icon"><ILink size={16} /></span>
-              <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{tr("视频源")}</div>
-                <div className="text-[12px] text-mut truncate">{sourceHint || tr("未设置")}</div>
-              </div>
-              <IChevR size={15} className="text-mut" />
-            </Button>
-            {isMobile && (
-              <Button onClick={() => setQrOpen(true)} className="ios-settings-row text-left pressable">
-                <span className="ios-setting-icon"><IScan size={16} /></span>
-                <div className="flex-1 min-w-0">
-                  <div className="text-[14px] text-on">{tr("连接 TV")}</div>
-                  {pairedCount > 0 && <div className="text-[12px] text-mut">{tr("已配对 {0} 台", pairedCount)}</div>}
-                </div>
-                <IChevR size={15} className="text-mut" />
-              </Button>
-            )}
-            {capabilities.lines && (
-              <div className="ios-settings-row">
-                <span className="ios-setting-icon"><IRefresh size={15} /></span>
-                <div className="flex-1 min-w-0">
-                  <div className="text-[14px] text-on">{tr("自动选择线路")}</div>
-                  <div className="text-[12px] text-mut">{tr("默认线路不可用时检测备选线路；关闭后保留手动选择")}</div>
-                </div>
-                <Toggle desktop label={tr("自动选择线路")} on={autoLineOn} onChange={(on) => {
-                  void setAutoLine(on).catch(() => toast(tr("自动选线暂停失败，请重试"), "info"));
-                  setAutoLineOn(on);
-                  toast(on ? tr("已开启自动选择线路") : tr("已关闭自动选线，可手动选择播放源"), "info");
-                }} />
-              </div>
-            )}
-            <div className="ios-settings-row">
-              <span className="ios-setting-icon"><ILockF size={15} /></span>
-              <div className="flex-1 min-w-0">
-                <div className="text-[14px] text-on">{tr("严格安全模式")}</div>
-                <div className="text-[12px] text-mut">
-                  {cliRelaxed
-                    ? tr("已由启动参数 --no-strict 切换为兼容模式；可手动重新开启")
-                    : tr("默认开启，防上游投毒与内网探测；若导致正文或特殊代理异常可关闭（或用 --no-strict 启动）")}
-                </div>
-              </div>
-              <Toggle desktop
-                on={strictSecurity}
-                disabled={!strictSecurityReady || securityPending}
-                onChange={(on) => {
-                  void setStrictSecurity(on).then(() => {
-                    toast(on ? tr("已开启严格安全模式") : tr("已切换为兼容模式（关闭激进清洗与守卫）"), "info");
-                  }).catch(() => toast(tr("安全设置保存失败，已保持原模式"), "info"));
-                }}
-                label={tr("严格安全模式")}
-              />
-            </div>
+          {section("diagnostics", <IFileText size={16} />, diagSummary, <>
             {/* 打不开时先点这里：把 DNS / 代理 / HTTP 结果复制给维护者 */}
             <Button disabled={diagnosing} onClick={async () => {
               setDiagnosing(true);
@@ -467,13 +458,10 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
               <span className="ios-setting-icon"><ILink size={16} /></span>
               <div className="flex-1">
                 <div className="text-[14px] text-on">{diagnosing ? tr("正在诊断…") : tr("网络诊断")}</div>
-                <div className="text-[12px] text-mut">{tr("DNS / TCP / 系统代理 / 源站连通性，一键复制带结论的报告")}</div>
+                <div className="text-[12px] text-mut">{tr("检查连接并复制诊断报告")}</div>
               </div>
               <IChevR size={15} className="text-mut" />
             </Button>
-          </>)}
-
-          {section(N_("播放诊断"), <IFileText size={16} />, diagSummary, <>
             <div className="ios-settings-row">
               <span className="ios-setting-icon"><IInfo size={16} /></span>
               <div className="flex-1 min-w-0">
@@ -487,7 +475,7 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
             <Button disabled={!playbackLog.ready || playbackLog.pending || copyingLog} onClick={async () => {
               setCopyingLog(true);
               try { await copyPlaybackLog(); toast(tr("播放诊断日志已复制"), "ok"); }
-              catch (e) { toast((e as Error).message || tr("复制日志失败"), "info"); }
+              catch (e) { toast((e as Error).message ? tr((e as Error).message) : tr("复制日志失败"), "info"); }
               finally { setCopyingLog(false); }
             }} className="ios-settings-row text-left pressable disabled:opacity-60">
               <span className="ios-setting-icon"><ILink size={16} /></span>
@@ -497,14 +485,40 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
               </div>
               <IChevR size={15} className="text-mut" />
             </Button>
-            {playbackLog.path && <details className="ios-settings-log-path text-[12px] text-mut"><summary className="cursor-pointer py-3">{tr("查看日志保存位置")}</summary><p className="break-all select-text pb-3">{playbackLog.path}</p></details>}
+            <Button disabled={!playbackLog.ready || playbackLog.pending || sharingLog} onClick={async () => {
+              setSharingLog(true);
+              try {
+                const res = await sharePlaybackLog({ title: tr("HGhubX 全量诊断日志"), isMobile, platform });
+                if (res.method === "cancelled") return;
+                const size = formatLogSize(res.bytes);
+                if (res.method === "share") toast(tr("已调起分享（{0}）", size), "ok");
+                else if (res.method === "reveal") toast(tr("全量日志已保存并打开位置（{0}）", size), "ok");
+                else if (res.path && !isMobile) toast(tr("全量日志已保存（{0}）：{1}", size, res.path), "ok");
+                else toast(tr("全量日志已导出（{0}）", size), "ok");
+              } catch (e) {
+                toast((e as Error).message ? tr((e as Error).message) : tr("分享日志失败"), "info");
+              } finally {
+                setSharingLog(false);
+              }
+            }} className="ios-settings-row text-left pressable disabled:opacity-60">
+              <span className="ios-setting-icon"><IShare size={16} /></span>
+              <div className="flex-1 min-w-0">
+                <div className="text-[14px] text-on">{sharingLog ? tr("正在导出…") : tr("分享全量诊断日志")}</div>
+                <div className="text-[12px] text-mut">{(isMobile || platform === "harmony") ? tr("导出完整日志（含轮转与错误记录），直接调起系统分享") : tr("导出完整日志到下载目录并打开位置，不受剪贴板长度限制")}</div>
+              </div>
+              <IChevR size={15} className="text-mut" />
+            </Button>
+            {playbackLog.path && <SettingsDisclosure title={tr("查看日志保存位置")} icon={<IFileText size={16} />}>
+              {playbackLog.path}
+            </SettingsDisclosure>}
           </>)}
-          {section(N_("其他"), <IInfo size={16} />, `v${APP_VERSION}`, <>
-            <Button onClick={checkUpdate} disabled={checking} className="ios-settings-row text-left pressable disabled:opacity-60">
-              <span className="ios-setting-icon">{checking ? <Loader label={tr("正在检查更新")} className="size-4" /> : <IRefresh size={16} />}</span>
+          {section("about", <IInfo size={16} />, appUpdate?.has_update ? tr("发现新版本 v{0}", appUpdate.latest) : `v${APP_VERSION}`, <>
+            <AppUpdateSettings available={appUpdate} />
+            <Button onClick={() => setAbout(true)} className="ios-settings-row text-left pressable">
+              <span className="ios-setting-icon"><IInfo size={16} /></span>
               <div className="flex-1">
-                <div className="text-[14px] text-on">{tr("检查更新")}</div>
-                <div className="text-[12px] text-mut">{checking ? tr("检查中…") : tr("当前 v{0} · 对比 GitHub Release", APP_VERSION)}</div>
+                <div className="text-[14px] text-on">{tr("关于 HGhubX")}</div>
+                <div className="text-[12px] text-mut">{tr("版本 {0} · 仅限非商业使用", APP_VERSION)}</div>
               </div>
               <IChevR size={15} className="text-mut" />
             </Button>
@@ -513,14 +527,6 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
               <div className="flex-1 min-w-0">
                 <div className="text-[14px] text-on">{tr("使用条款与免责声明")}</div>
                 <div className="text-[12px] text-mut">{tr("查看完整协议与中国大陆下载传播限制")}</div>
-              </div>
-              <IChevR size={15} className="text-mut" />
-            </Button>
-            <Button onClick={() => setAbout(true)} className="ios-settings-row text-left pressable">
-              <span className="ios-setting-icon"><IInfo size={16} /></span>
-              <div className="flex-1">
-                <div className="text-[14px] text-on">{tr("关于 HGhubX")}</div>
-                <div className="text-[12px] text-mut">{tr("版本 {0} · 仅限非商业使用", APP_VERSION)}</div>
               </div>
               <IChevR size={15} className="text-mut" />
             </Button>
@@ -538,7 +544,7 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
         <div className="flex flex-col min-h-0 max-h-[78dvh]">
           <div className="shrink-0 flex items-center justify-between gap-3 p-4 border-b border-s3">
             <h2 className="text-[17px] font-bold text-on">{tr("使用条款与免责声明")}</h2>
-            <Button className="min-h-11 px-3 shrink-0" onClick={() => setAgreementOpen(false)}>{tr("关闭")}</Button>
+            <Button className="ios-icon-button" aria-label={tr("关闭")} onClick={() => setAgreementOpen(false)}><IClose size={18} /></Button>
           </div>
           <div className="flex-1 min-h-0 scroll-y p-4 select-text" tabIndex={0} aria-label={tr("协议正文")}>
             <p className="text-[12px] text-mut mb-4">{tr("协议版本 {0} · 查看协议不会更改本机确认记录", USAGE_AGREEMENT_VERSION)}</p>
@@ -554,14 +560,14 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
           <TextArea readOnly aria-label={tr("网络诊断报告")} value={diagReport ?? ""}
             className="w-full h-64 mt-3 p-3 rounded-(--r-sm) bg-s3 text-[12px] text-on resize-none" />
           <div className="flex gap-2 mt-4">
-            <Button onClick={() => setDiagReport(null)} className="flex-1 h-9 rounded-(--r-ctl) bg-s3 text-[14px] text-on pressable">{tr("关闭")}</Button>
-            <Button disabled={copyingReport} onClick={async () => {
+            <Button variant="secondary" onClick={() => setDiagReport(null)} className="flex-1 min-h-11">{tr("关闭")}</Button>
+            <Button variant="primary" disabled={copyingReport} onClick={async () => {
               if (diagReport === null) return;
               setCopyingReport(true);
               try { await copyText(diagReport); toast(tr("网络诊断报告已复制"), "ok"); setDiagReport(null); }
               catch { toast(tr("复制失败，请选择报告文字手动复制"), "info"); }
               finally { setCopyingReport(false); }
-            }} className="flex-1 h-9 rounded-(--r-ctl) brand-grad text-[14px] pressable disabled:opacity-60">{copyingReport ? tr("正在复制…") : tr("复制报告")}</Button>
+            }} className="flex-1 min-h-11">{copyingReport ? tr("正在复制…") : tr("复制报告")}</Button>
           </div>
         </div>
       </Modal>
@@ -572,11 +578,9 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
             <Logo size={44} className="shrink-0 rounded-(--r-sm) glow-neon" />
             <div>
               <div className="text-[16px] font-bold text-on leading-tight">HGhubX</div>
-              <div className="text-[12px] text-mut mt-0.5">{tr("HGhubX 客户端 v{0}", APP_VERSION)}</div>
+              <div className="text-[12px] text-mut mt-0.5">v{APP_VERSION}</div>
             </div>
           </div>
-
-          <p className="text-[13px] text-on/70 leading-relaxed mt-4">{tr("基于 Rust + Tauri 2 构建的跨平台客户端，支持 Windows、macOS、Linux、Android 与 iOS。")}</p>
 
           <Surface className="mt-4 rounded-(--r-sm) bg-s3/60 p-3 text-[12px] text-mut leading-relaxed">{tr("仅限符合使用条款的成年人使用；禁止在中国大陆地区下载和传播本软件及相关资源。 第三方内容的权利属于各自权利人，访问内容不代表获得下载或传播授权。")}</Surface>
 
@@ -594,7 +598,7 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
             </div>
           </div>
 
-          <Button onClick={() => setAbout(false)} className="mt-4 w-full h-9 rounded-(--r-ctl) bg-s3 text-[14px] text-on pressable">{tr("知道了")}</Button>
+          <Button variant="secondary" onClick={() => setAbout(false)} className="mt-4 w-full min-h-11">{tr("知道了")}</Button>
         </div>
       </Modal>
 
@@ -608,8 +612,8 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
           </p>
           {clearError && <p role="alert" className="text-[13px] text-danger mt-3">{clearError}</p>}
           <div className="flex gap-2 mt-5">
-            <Button disabled={clearing} onClick={() => setClearOpen(false)} className="flex-1 h-9 rounded-(--r-ctl) bg-s3 text-[14px] text-on/80 pressable">{tr("取消")}</Button>
-            <Button disabled={clearing} onClick={async () => {
+            <Button variant="secondary" disabled={clearing} onClick={() => setClearOpen(false)} className="flex-1 min-h-11">{tr("取消")}</Button>
+            <Button variant="primary" disabled={clearing} onClick={async () => {
               if (clearBusy.current) return;
               clearBusy.current = true;
               setClearing(true); setClearError("");
@@ -626,34 +630,13 @@ export default function Settings({ onBack, initialSection }: { onBack: () => voi
               } catch (error) {
                 setClearError(error instanceof Error ? error.message : String(error || tr("清理失败，请重试")));
               } finally { clearBusy.current = false; setClearing(false); }
-            }} className="flex-1 h-9 rounded-(--r-ctl) bg-primary text-[14px] font-semibold text-on-primary pressable disabled:opacity-60">
+            }} className="flex-1 min-h-11 font-semibold">
               {clearing ? tr("清理中…") : tr("确定清理")}
             </Button>
           </div>
         </div>
       </Modal>
 
-      <Modal label={tr("发现新版本")} open={!!update?.has_update} onClose={() => setUpdate(null)} width={392}>
-        <div className="p-5">
-          <div className="text-[16px] font-bold text-on">{tr("发现新版本")}</div>
-          <p className="text-[12px] text-mut mt-1.5">
-            v{update?.current} → <b className="text-on">v{update?.latest}</b>
-            {update?.published_at ? ` · ${update.published_at.slice(0, 10)}` : ""}
-          </p>
-          {!!update?.notes && (
-            <Surface className="mt-3 max-h-[180px] scroll-y rounded-(--r-sm) bg-s2 p-3 text-[12px] text-mut whitespace-pre-wrap leading-relaxed">{update.notes}</Surface>
-          )}
-          <div className="flex gap-2 mt-4">
-            <Button onClick={() => setUpdate(null)} disabled={!!updating}
-              className="flex-1 h-9 rounded-(--r-ctl) bg-s3 text-[14px] text-on/80 pressable disabled:opacity-60">{tr("稍后")}</Button>
-            <Button onClick={() => void doUpdate()} disabled={!!updating}
-              className="flex-1 h-9 rounded-(--r-ctl) bg-primary text-[14px] font-semibold text-on-primary pressable disabled:opacity-60">
-              {updating || tr("前往下载")}
-            </Button>
-          </div>
-          <details className="text-[12px] text-mut mt-2.5"><summary className="py-3 cursor-pointer">{tr("下载地址")}</summary><p className="break-all select-text">{update?.url}</p></details>
-        </div>
-      </Modal>
     </div>
   );
 }

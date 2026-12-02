@@ -14,7 +14,7 @@
 ## 事实来源
 
 - 下载与重试：[`src-tauri/src/net/edge.rs`](../../src-tauri/src/net/edge.rs) 的 `retryable_error()`、
-  `with_retry()`、`fetch_bytes()`、`fetch_bytes_with_url()`（`edge_redirect_target()` 仅用于 `#[cfg(test)]`）。
+  `with_retry()`、`fetch_bytes()`、`fetch_bytes_with_url()`（流式分块读取并向 [`src-tauri/src/media_stats.rs`](../../src-tauri/src/media_stats.rs) 的无锁原子计数器 `MEDIA_RX_BYTES` 累计接收字节，供前端缓冲态经 `media_rx_bytes` 计算实时网速；`edge_redirect_target()` 仅用于 `#[cfg(test)]`）。
 - 源沙箱 HTTP 与加密原语：[`src-tauri/src/source/runtime.rs`](../../src-tauri/src/source/runtime.rs) 的
   `host_http_request()`、`send_host_attempt()`、`run_crypto_op()`（`host.fetch` 与 `host.crypto`）。
 - 线路基准同步：[`src-tauri/src/net/line.rs`](../../src-tauri/src/net/line.rs) 的
@@ -49,7 +49,7 @@
   `redact_proxy()`、`is_proxy_error()`、`heal_client()`、`err_text()`、
   `redact_error_proxy_auth()`；
   前端统一错误归一化 [`src/shared/api/errorFormat.ts`](../../src/shared/api/errorFormat.ts)
-  （`classifyApiError()`、`formatErrorWithCode()`、`sanitizeErrorForLog()`）与
+  （`classifyApiError()`、`formatErrorWithCode()`、`formatSourceImportError()`、`sanitizeErrorForLog()`）与
   [`src/shared/api/api.ts`](../../src/shared/api/api.ts) 的 `call()`/`READ_ONLY`。
 
 ## 主运行时路径
@@ -79,6 +79,8 @@
    （DoH 胜出时取 `min(180s, TTL)`），命中不延长 TTL，最多 64 项，配置/代理/安全模式变化会推进 generation 并清空。
 4. `get_with_dns()` 关闭自动重定向，最多跟 5 跳。每一跳都重新检查 scheme、主机/IP、DNS 和固定地址；
    `redirect_target_with_mode()` 拒绝跨协议降级、认证信息和非法目标。
+   排查兼容性时，`--no-strict` 会覆盖本次启动读取的安全模式；参数由
+   [`network_policy.rs`](../../src-tauri/src/network_policy.rs) 解析，不在设置副标题里展示。
 5. 媒体下载统一走 `fetch_bytes()`：`get_with_dns()` 取字节，失败时按
    `media_dns::eligible()` 判断是否切换公网 DNS。只对 HTTPS 域名、DNS/timeout/transport
    类错误回退；403/404/503 或地址策略拒绝不回退。成功的公网 DNS 路由按 host 记住 30 秒。
@@ -128,7 +130,7 @@
 - 播放列表和分片缓存有上限；缓存键包含请求作用域（严格模式 + 媒体配置代次），旧配置的
   在途响应不能写进新作用域。
 - 失败读取不伪装成空数据：错误响应、HTML 落地页、缺少 `items/pagination` 都返回错误；
-  媒体层返回 502/400，不返回 200 空 body。
+  MacCMS 订阅适配器在返回非 JSON 网页或缺少 `list`/`class` 且业务 `code != 1` 时明确抛出错误（透传 `msg`），避免将禁搜/限流响应伪装为空列表，并对单 `url=` 包装地址把查询参数编码写入目标地址；媒体层 [`image.rs`](../../src-tauri/src/media/image.rs) 在加密分支前明确拒绝上游 2xx 空 body，对外返回 502/400，不返回 200 空 body。
 - 日志不写 token、Cookie、代理认证、播放直链或查询参数；只记录固定操作名、主机/端口、
   资源编号、状态、耗时和脱敏错误类别。
 

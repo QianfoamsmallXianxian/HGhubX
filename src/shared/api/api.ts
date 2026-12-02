@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, type Channel } from "@tauri-apps/api/core";
 import { tracePlayback } from "../diagnostics/playbackDiagnostics";
 import type {
   AccountHistoryPage, AccountIdentity, AccountSnapshot, CommentPage, Detail, HotSearchVideo, HotTagItem, Paged, PlayInfo, Post, PostCategory, RankItem, TagGroup, TopicCard, TopicDetail, User, UserDirectory, UserProfile, VideoCard,
@@ -49,6 +49,22 @@ const SAFE_INLINE_IMAGE = /^data:image\/(?:svg\+xml|png|jpeg|webp|gif)(?:;charse
 /** 封面：经本地协议加载或解码（离线示例的静态 data:image 内联图直接透传）。 */
 export const cover = (url?: string, _w = 480) =>
   !url ? "" : SAFE_INLINE_IMAGE.test(url) ? url : `${LOCAL}/img?u=${encodeURIComponent(url)}`;
+
+/** 按优先顺序生成去重后的封面候选 URL 列表，主地址失败时依次尝试备选地址。 */
+export function coverCandidates(src?: string, fallbacks?: readonly string[], raw = false): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of [src, ...(fallbacks ?? [])]) {
+    const trimmed = typeof item === "string" ? item.trim() : "";
+    if (!trimmed) continue;
+    const resolved = raw ? trimmed : cover(trimmed);
+    if (resolved && !seen.has(resolved)) {
+      seen.add(resolved);
+      out.push(resolved);
+    }
+  }
+  return out;
+}
 
 /** 播放列表：经本地协议改写分片地址，规避 CORS 与防盗链。 */
 export const playlist = (url: string) => `${LOCAL}/hls?u=${encodeURIComponent(url)}`;
@@ -258,9 +274,16 @@ export const api = {
   sourceState: () => call<SourceStateSnapshot>("source_state"),
   sourceImport: (input: string, activate = false) =>
     call<InstalledSourceSummary>("source_import", { input, activate }),
+  sourceResolveImport: (input: string, activate = false) =>
+    call<SourceResolveResult>("source_resolve_import", { input, activate }),
+  sourceImportSubscription: (items: SubscriptionSiteInput[], activateFirst = true) =>
+    call<SubscriptionImportOutcome>("source_import_subscription", { items, activateFirst }),
+  sourceProbeSubscription: (items: SubscriptionSiteInput[]) =>
+    call<SubscriptionProbeResult[]>("source_probe_subscription", { items }),
   sourceActivate: (id: string | null) => call<SourceStateSnapshot>("source_activate", { id }),
   sourceRollback: (id: string) => call<InstalledSourceSummary>("source_rollback", { id }),
   sourceRemove: (id: string) => call<SourceStateSnapshot>("source_remove", { id }),
+  sourceRemoveMany: (ids: string[]) => call<SourceStateSnapshot>("source_remove_many", { ids }),
   sourceSetAllowUntrusted: (allow: boolean) =>
     call<SourceStateSnapshot>("source_set_allow_untrusted", { allow }),
   sourceExportShareCode: (id: string) => call<string>("source_export_share_code", { id }),
@@ -288,6 +311,14 @@ export const api = {
   /* 更新检查：对比 GitHub Release 的 tag */
   checkUpdate: (opts?: { edition?: "tv"; currentVersion?: string }) =>
     call<UpdateInfo>("check_update", opts),
+  downloadAndroidUpdate: (expectedTag: string, onProgress: Channel<{ phase: string; percent: number | null }>) =>
+    invoke<{ ok: boolean }>("download_android_update", { expectedTag, onProgress }),
+  cancelAndroidUpdate: () => invoke<void>("cancel_android_update"),
+  desktopUpdateCapability: () => invoke<DesktopUpdateCapability | null>("desktop_update_capability"),
+  reserveDesktopUpdate: () => invoke<{ attemptId: number }>("reserve_desktop_update"),
+  installDesktopUpdate: (expectedTag: string, attemptId: number, onProgress: Channel<DesktopUpdateProgress>) =>
+    invoke<{ ok: boolean; restartRequired: boolean }>("install_desktop_update", { expectedTag, attemptId, onProgress }),
+  cancelDesktopUpdate: (attemptId: number) => invoke<boolean>("cancel_desktop_update", { attemptId }),
   openUrl: (url: string) => call<void>("open_url", { url }),
 };
 
@@ -300,12 +331,19 @@ export type UpdateAsset = {
   sha256?: string | null;
 };
 
+export type DesktopUpdateCapability = { kind: "nsis" | "app" | "deb" | "rpm" } | { pendingRestart: true };
+export type DesktopUpdateProgress = {
+  phase: "connecting" | "downloading" | "verifying" | "installing" | "ready";
+  percent: number | null;
+};
+
 export type UpdateInfo = {
   /** 当前平台对应的安装包；没有就是这次 release 没给本平台出包 */
   asset?: UpdateAsset | null;
   current: string;
   latest: string;
   tag?: string;
+  desktop_update?: boolean;
   has_update: boolean;
   url: string;
   name?: string;
@@ -366,19 +404,42 @@ export type LineTryMain = {
   probe: { ok: boolean; base: string; tier: string; ms: number; status: number | null };
 };
 
+export type CatalogSort = string | { key: string; name?: string; default?: boolean };
+
+/** API key sent to the source; named sorts keep a stable key separate from the tab label. */
+export const catalogSortKey = (sort?: CatalogSort): string =>
+  typeof sort === "string" ? sort : sort?.key ?? "";
+
+/** Default API key: the first sort flagged `default: true`, otherwise the first sort. */
+export const catalogSortDefaultKey = (sorts?: readonly CatalogSort[]): string => {
+  const list = sorts ?? [];
+  const selected = list.find((sort) => typeof sort !== "string" && sort.default === true);
+  return catalogSortKey(selected ?? list[0]);
+};
+
+export type CatalogPreview = {
+  limit?: number;
+  cate?: string;
+  moreLabel?: string;
+  moreCate?: string;
+  moreName?: string;
+  moreKind?: "channel" | "ranks";
+};
+
 export type CatalogChannel = {
   id: string;
   label: string;
   kind?: string;
   icon?: string;
-  sorts?: string[];
+  sorts?: CatalogSort[];
+  preview?: CatalogPreview;
 };
 
 export type CatalogShortcut = {
   id: string;
   label: string;
   icon?: string;
-  sorts?: string[];
+  sorts?: CatalogSort[];
 };
 
 export type SourceCatalogConfig = {
@@ -393,7 +454,7 @@ export type SourceLinksConfig = {
 export type SourceCapabilities = {
   home: boolean;
   search: boolean;
-  catalog: { categories: boolean; tags: boolean; rankings: boolean; authors?: boolean };
+  catalog: { categories: boolean; topics?: boolean; tags: boolean; rankings: boolean; authors?: boolean };
   detail: { episodes: boolean; related: boolean; comments: boolean };
   playback: { hls: boolean; mp4: boolean; subtitles: boolean };
   posts: boolean;
@@ -440,6 +501,53 @@ export type SourceTestOutcome = {
   itemCount: number;
   sampleTitle?: string | null;
   error?: string | null;
+};
+
+export type SubscriptionSitePreview = {
+  id: string;
+  key: string;
+  name: string;
+  api: string;
+  origin: string;
+  installed: boolean;
+};
+
+export type SubscriptionPreview = {
+  format: string;
+  totalCount: number;
+  skippedHttpCount: number;
+  skippedUnsupportedCount: number;
+  items: SubscriptionSitePreview[];
+};
+
+export type SourceResolveResult =
+  | { kind: "imported"; summary: InstalledSourceSummary }
+  | { kind: "subscription"; preview: SubscriptionPreview };
+
+export type SubscriptionSiteInput = {
+  id?: string;
+  name: string;
+  api: string;
+};
+
+export type SubscriptionProbeResult = {
+  id: string;
+  ok: boolean;
+  ms: number;
+  playable: boolean;
+  reason: string | null;
+};
+
+export type SubscriptionImportFailure = {
+  name: string;
+  api: string;
+  error: string;
+};
+
+export type SubscriptionImportOutcome = {
+  imported: InstalledSourceSummary[];
+  failed: SubscriptionImportFailure[];
+  activeSourceId: string | null;
 };
 
 export type LanPushSession = {

@@ -293,7 +293,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
         ) : (
           <>
             {capabilities.posts && (
-              <SegmentedControl className="mt-1 mb-3 is-compact-desktop" aria-label={tr("搜索结果类型")} activeIndex={tab === "video" ? 0 : 1}>
+              <SegmentedControl className="mt-1 mb-3" aria-label={tr("搜索结果类型")} activeIndex={tab === "video" ? 0 : 1}>
                 {([["video", tr("视频")], ["post", tr("帖子")]] as const).map(([k, label]) => (
                   <Button aria-pressed={tab === k} key={k} onClick={() => changeTab(k)}>{label}</Button>
                 ))}
@@ -314,7 +314,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
                 ) : (
                   <FilteredContent items={posts} scopeKey={JSON.stringify([submitted, tab, result.keyword, result.kind])}>{visible => <div className={`ios-media-grid ${wide ? "is-wide" : ""}`}>
                     {visible.map((post) => (
-                      <MediaCard key={post.id} title={post.title} cover={post.cover} subtitle={tr("{0} 次浏览", fmt(post.hot))} onOpen={() => push({ kind: "post", id: post.id })} />
+                      <MediaCard key={post.id} title={post.title} cover={post.cover} coverFallbacks={post.cover_fallbacks} subtitle={tr("{0} 次浏览", fmt(post.hot))} onOpen={() => push({ kind: "post", id: post.id })} />
                     ))}
                   </div>}</FilteredContent>
                 )}
@@ -322,7 +322,7 @@ export default function Search({ active, wide }: { active: boolean; wide: boolea
                 <div className="flex justify-center py-4">
                   {loading ? <Loader label={tr("搜索结果更新中")} className="w-6 h-6 spinner" />
                     : !err && result.keyword === submitted && (result.page < result.pages ? (
-                      results.autoLoadPaused && <Button onClick={() => results.loadMore(true)} className="px-5 h-9 rounded-(--r-ctl) bg-s3 text-[13px] text-on/85 pressable">{tr("加载更多")}</Button>
+                      results.autoLoadPaused && <Button variant="secondary" onClick={() => results.loadMore(true)} className="text-[13px]">{tr("加载更多")}</Button>
                     ) : <span className="text-[12px] text-dim">{tr("— 已经到底啦 —")}</span>)}
                 </div>
               </> : loading ? (
@@ -420,7 +420,7 @@ export function RankPage({ onBack, wide }: { onBack: () => void; wide: boolean }
               {loading ? <Loader label={tr("正在更新榜单")} className="w-4 h-4" /> : <IRefresh size={18} />}
             </Button>
           </div>
-          <SegmentedControl className="mb-3 is-compact-desktop" aria-label={tr("榜单类型")} activeIndex={tabIndex}>
+          <SegmentedControl className="mb-3" aria-label={tr("榜单类型")} activeIndex={tabIndex}>
             {RANK_TABS.map((t) => (
               <Button aria-pressed={tab === t.k} key={t.k} onClick={() => setTab(t.k)}>{tr(t.label)}</Button>
             ))}

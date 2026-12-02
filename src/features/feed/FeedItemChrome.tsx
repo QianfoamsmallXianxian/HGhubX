@@ -1,10 +1,9 @@
 import type { Dispatch, MutableRefObject, PointerEvent as ReactPointerEvent, SetStateAction } from "react";
 import { Button } from "../../shared/ui/ios/controls";
-import { Loader } from "../../shared/ui/ios/effects";
 import { fmt, fmtTime } from "../../shared/api/api";
 import type { Post } from "../../shared/api/types";
 import { useStore, type Toast } from "../../shared/model/store";
-import { PlaybackProgress, playbackLockRightInset, type PlaybackClock } from "../playback";
+import { BufferingIndicator, PlaybackProgress, playbackLockRightInset, type PlaybackClock } from "../playback";
 import {
   IBack, IChevR, IChevronDown, IChevronUp, IComment, IExpand, IFileText,
   IHeart, IHeartF, IList, ILockF, IMore, IPlayF, IStar, IStarF, IVertSwap, IVol, IVolMute,
@@ -126,7 +125,7 @@ export default function FeedItemChrome({
             <small>{index + 1} / {effectiveLength}</small>
           </div>
         ) : (
-          <div className="absolute inset-x-0 z-20 flex items-center gap-2 pointer-events-none"
+          <div className="mobile-idle-chrome absolute inset-x-0 z-20 flex items-center gap-2 pointer-events-none"
             style={{ top: "calc(var(--sat, 0px) + 8px)", paddingLeft: "calc(var(--sal, 0px) + 10px)", paddingRight: "calc(var(--sar, 0px) + 164px)" }}>
             <Button onClick={onBack} aria-label={tr("返回")} className="hg-chip w-9 h-9 rounded-full flex items-center justify-center pressable elev-1 pointer-events-auto"><IBack size={20} /></Button>
             <span className="text-[15px] font-semibold hg-ink hg-ov-shadow truncate">{title}</span>
@@ -134,7 +133,7 @@ export default function FeedItemChrome({
         )
       ) : null}
       {!fs && !clean && !isDesktop && mode === "context" && (
-        <span className="feed-position-pill absolute z-20 px-2.5 py-1 rounded-full hg-chip text-[12px] font-semibold tabular-nums"
+        <span className="mobile-idle-chrome feed-position-pill absolute z-20 px-2.5 py-1 rounded-full hg-chip text-[12px] font-semibold tabular-nums"
           style={{ top: "calc(var(--sat, 0px) + 52px)", left: "calc(var(--sal, 0px) + 12px)", color: "rgba(255,255,255,.94)" }}>
           {index + 1} / {effectiveLength}
         </span>
@@ -150,7 +149,7 @@ export default function FeedItemChrome({
       {/* Pinch-zoom reset stays available; fill and rotate shortcuts are intentionally removed
           because fill lives in playback settings and fullscreen has its own bottom-right control. */}
       {!isDesktop && isActive && capsuleOn && zoom.s > 1.05 && (
-        <div className="absolute z-30"
+        <div className="mobile-idle-chrome absolute z-30"
           style={{
             right: "calc(var(--sar, 0px) + 12px)",
             top: "calc(var(--sat, 0px) + 56px)",
@@ -166,7 +165,7 @@ export default function FeedItemChrome({
 
       {/* Mobile social actions and the playback settings entry. */}
       {!fs && !clean && !isDesktop && (
-        <div className="mobile-video-action-rail absolute z-30 flex flex-col items-center gap-[10px]"
+        <div className="mobile-idle-chrome mobile-video-action-rail absolute z-30 flex flex-col items-center gap-[10px]"
           style={{ right: "calc(var(--sar, 0px) + 12px)", bottom: `calc(var(--mobile-feed-sab, var(--sab, 0px)) + ${bottomInset}px + var(--mobile-action-rail-clearance, 108px))` }}>
           <Button onClick={() => void onLike()} disabled={likePending} aria-busy={likePending} className="mobile-action-like flex flex-col items-center gap-1 pressable" aria-pressed={liked} aria-label={tr("点赞")}>
             {liked ? <IHeartF size={27} className="text-neon" /> : <IHeart size={27} className="hg-ink hg-ov-shadow" />}
@@ -233,8 +232,8 @@ export default function FeedItemChrome({
       {/* 桌面：左下信息 */}
       {!fs && !clean && isDesktop && (
         <div className="desktop-video-meta">
-          <div className="flex items-center gap-2">
-            {!!meta.author && <span className="text-[16px] font-bold text-white tsh truncate">@{meta.author}</span>}
+          <div className="flex items-center gap-2 min-w-0">
+            {!!meta.author && <span className="min-w-0 text-[16px] font-bold text-white tsh truncate">@{meta.author}</span>}
             {episodes.length > 0 && (
               <span className="shrink-0 px-1.5 py-px rounded-md text-[12px] font-bold text-white"
                 style={{ background: "rgba(255,255,255,.16)" }}>{tr("第 {0}/{1} 集", curEp, episodes.length)}</span>
@@ -263,12 +262,12 @@ export default function FeedItemChrome({
 
       {/* 移动端：标题 + 详情标签 + 底部进度条（横拖画面或直拖底栏时统一突出显示下方进度条，不在屏幕中央叠进度条） */}
       {!fs && !isDesktop && (!clean || scrubbing) && (
-        <div className="mobile-feed-bottom-chrome absolute inset-x-0 z-20 pointer-events-none"
+        <div className={`mobile-feed-bottom-chrome absolute inset-x-0 z-20 pointer-events-none ${scrubbing ? "" : "mobile-idle-chrome"}`}
           style={{ bottom: `calc(var(--mobile-feed-sab, var(--sab, 0px)) + ${bottomInset}px)` }}>
           {!clean && (
             <div className={`mobile-video-meta-copy relative pb-1 flex items-center gap-2 transition-opacity duration-150 ${scrubbing ? "opacity-35" : ""}`}>
               <div className="flex-1 min-w-0">
-                {!!meta.author && <div className="mobile-video-author">@{meta.author}</div>}
+                {!!meta.author && <div className="mobile-video-author truncate">@{meta.author}</div>}
                 <p className="text-[15px] font-semibold leading-snug hg-ink-2 hg-ov-shadow-strong clamp-2">{meta.title}</p>
                 {kind === "video" && <div className="mobile-video-episode">{tr("第{0}集", curEp)}</div>}
                 <CurrentVideoTags tags={meta.tags} onOpen={openTag} onBlock={tag => openTagMenu([tag])} />
@@ -361,7 +360,9 @@ export default function FeedItemChrome({
         </div>
       )}
       {isActive && !playbackDisabled && waiting && !err && !paused && (
-        <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none"><Loader className="w-9 h-9 spinner" /></div>
+        <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
+          <BufferingIndicator />
+        </div>
       )}
       {isActive && err && (
         <div className="absolute inset-0 z-20 flex items-center justify-center pb-[18%] pointer-events-none">
